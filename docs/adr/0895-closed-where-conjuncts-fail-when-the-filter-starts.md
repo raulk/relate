@@ -103,13 +103,22 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
    reads its first input row, and an error it raises fails the statement.
    For a pattern's own `WHERE` that is before any row; for a subquery body
    or an `OPTIONAL MATCH` that follows other clauses it is when the body is
-   entered, so a body no outer row reaches raises nothing.
+   entered, so a body no outer row reaches raises nothing. A plain `MATCH`
+   and a `WITH … WHERE` start whether or not an earlier clause produced a
+   row (the reference raises for `MATCH (a:Person {name:'nobody'}) MATCH (m)
+   WHERE 1/0 > 0`), so the clause loop judges them when the part is
+   entered, ahead of the clauses' own rows, and every executor route that
+   runs the clause (fused chains included) is covered by the one check.
 2. **Constant booleans decide first.** Before a conjunct is judged, a
    constant `false` or `true` operand of `AND`/`OR` and a constant `NOT`
    are simplified (`false AND x` is `false`, `true OR x` is `true`,
    `true AND x` is `x`, `false OR x` is `x`), so the "does not raise" rows
-   above hold; `null` decides nothing. `CASE` and `coalesce` evaluate with
-   the engine's evaluator, so only the taken branch / the first non-null
+   above hold; `null` decides nothing. The same holds for a closed conjunct
+   that *evaluates* to `false` (`NOT true`, `1 > 2`): it decides the
+   conjunction in either operand order, as the reference does (probed on
+   2026.09: `1 > 2 AND 1/0 > 0`, `1/0 > 0 AND 1 > 2` and `NOT true AND 1/0
+   > 0` all answer no rows). `CASE` and `coalesce` evaluate with the
+   engine's evaluator, so only the taken branch / the first non-null
    argument is evaluated.
 3. **The evaluation point is execution, not planning.** The conjunct is
    evaluated after the parameters are bound, when the operator starts, so a
@@ -124,7 +133,12 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
    ones the statement already raises with a row
    ([ADR-0307](./0307-bolt-failure-carries-neo4j-status-codes.md)). No new
    error text. A closed conjunct that evaluates to `false` or `null`
-   leaves the statement answering as before: no row.
+   leaves the statement answering as before: no row. A conjunct that names
+   an aggregate is not closed (a `WITH … WHERE count(*) > 2` reads the
+   group), and an argument of the wrong type (`reverse(1) IN ['x']`) is not
+   among the data exceptions the table lists, so it keeps lazy evaluation:
+   the existing pin that such a predicate behind a zero-row match answers
+   no rows stands.
 5. **Nothing else is evaluated early.** Projections, `ORDER BY`, `SET`,
    property maps and every non-closed subexpression keep lazy evaluation,
    as in the reference.
@@ -132,6 +146,8 @@ division by zero and out-of-range arguments all carry a row (`CREATE (n
    empty before any filter starts (an absent label or key, `UNWIND []`),
    Relate has no such proof and would raise for a closed conjunct on that
    source. That direction of the divergence is accepted, not copied.
+   The per-row evaluation keeps its left-to-right order too: with a row
+   present, `1/0 > 0 AND 1 > 2` still raises where the reference answers.
 
 ## Alternatives considered
 

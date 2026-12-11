@@ -35,6 +35,7 @@ use super::catalog::{catalog_result, execute_catalog};
 use super::catalog_show::show_indexes_result;
 use super::classification::ProjectionFields;
 use super::clause_arms::{create_from_stream, exec_delete, exec_merge, exec_remove, exec_set};
+use super::closed_conjuncts::check_part_closed_conjuncts;
 use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
 use super::feed::RowStream;
@@ -308,6 +309,9 @@ pub(super) fn run_clause_loop(
         folded: None,
         terminal,
     };
+    // ADR-0895: a closed `WHERE` conjunct that must fail fails the statement
+    // when its filter starts, before any row is read.
+    check_part_closed_conjuncts(ctx, clauses)?;
     // The one input the clause arms are threaded with (ADR-0660). The held
     // container is the common producer form: each arm drains it through the
     // batch protocol and hands its output back as the next stream — or
